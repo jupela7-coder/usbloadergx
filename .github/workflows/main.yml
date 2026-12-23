@@ -37,21 +37,64 @@ jobs:
 
       - name: Tema consola moderna
         run: |
-          apt-get update || true; apt-get install -y python3-pil
-          import glob,re,os
-          from PIL import Image
+          python3 - <<'EOF'
+          import glob,re,os,struct,zlib
           pre=('background','wbackground','settings_','bg_','dialogue_box','wdialogue','button_dialogue','theme_','addressbar','keyboard_','scroll','credits_','category','tooltip','gameinfo','exit_top','exit_bottom')
           stops=[(0,(240,245,255)),(90,(170,190,255)),(150,(96,110,210)),(210,(40,46,86)),(255,(20,23,40))]
           def col(l):
               for (a,x),(b,y) in zip(stops,stops[1:]):
                   if l<=b: return tuple(int(x[i]+(y[i]-x[i])*(l-a)/(b-a)) for i in range(3))
+          def leer(p):
+              d=open(p,'rb').read(); i=8; idat=b''; plte=b''; trns=b''
+              while i<len(d):
+                  n=struct.unpack('>I',d[i:i+4])[0]; t=d[i+4:i+8]; c=d[i+8:i+8+n]; i+=12+n
+                  if t==b'IHDR': w,h,bits,tipo,_,_,entre=struct.unpack('>IIBBBBB',c)
+                  elif t==b'IDAT': idat+=c
+                  elif t==b'PLTE': plte=c
+                  elif t==b'tRNS': trns=c
+              canales={0:1,2:3,3:1,4:2,6:4}[tipo]
+              if entre or bits==16 or (bits<8 and tipo not in (0,3)): return None
+              raw=zlib.decompress(idat); largo=(w*canales*bits+7)//8; bpp=max(1,canales*bits//8)
+              ant=bytearray(largo); px=[]; k=0
+              for y in range(h):
+                  f=raw[k]; fila=bytearray(raw[k+1:k+1+largo]); k+=1+largo
+                  for x in range(largo):
+                      a=fila[x-bpp] if x>=bpp else 0; b=ant[x]; c=ant[x-bpp] if x>=bpp else 0
+                      if f==1: v=a
+                      elif f==2: v=b
+                      elif f==3: v=(a+b)//2
+                      elif f==4:
+                          q=a+b-c; pa,pb,pc=abs(q-a),abs(q-b),abs(q-c)
+                          v=a if pa<=pb and pa<=pc else b if pb<=pc else c
+                      else: v=0
+                      fila[x]=(fila[x]+v)&255
+                  ant=fila
+                  if bits<8:
+                      vals=[(fila[x*bits//8]>>(8-bits-x*bits%8))&((1<<bits)-1) for x in range(w)]
+                      if tipo==0: vals=[v*255//((1<<bits)-1) for v in vals]
+                  else: vals=fila
+                  for x in range(w):
+                      s=vals[x*canales:(x+1)*canales]
+                      if tipo==6: r,g,b,a=s
+                      elif tipo==2: r,g,b=s; a=255
+                      elif tipo==4: r=g=b=s[0]; a=s[1]
+                      elif tipo==0: r=g=b=s[0]; a=255
+                      else:
+                          j=s[0]; r,g,b=plte[j*3:j*3+3]; a=trns[j] if j<len(trns) else 255
+                      px.append((r,g,b,a))
+              return w,h,px
+          def guardar(p,w,h,px):
+              raw=b''.join(b'\0'+bytes(v for q in px[y*w:(y+1)*w] for v in q) for y in range(h))
+              def trozo(t,c): return struct.pack('>I',len(c))+t+c+struct.pack('>I',zlib.crc32(t+c))
+              open(p,'wb').write(b'\x89PNG\r\n\x1a\n'+trozo(b'IHDR',struct.pack('>IIBBBBB',w,h,8,6,0,0,0))+trozo(b'IDAT',zlib.compress(raw,9))+trozo(b'IEND',b''))
           for p in glob.glob('data/images/*.png'):
               if not os.path.basename(p).startswith(pre): continue
-              im=Image.open(p).convert('RGBA')
-              v=[(r*3+g*6+b)//10 for r,g,b,x in im.getdata() if x>128]
-              if not v or sum(v)/len(v)<128: continue  # ya es oscura
-              im.putdata([col((r*3+g*6+b)//10)+(a,) if max(r,g,b)-min(r,g,b)<90 else (r,g,b,a) for r,g,b,a in im.getdata()])
-              im.save(p)
+              img=leer(p)
+              if not img: print('sin cambiar',p); continue
+              w,h,px=img
+              v=[(r*3+g*6+b)//10 for r,g,b,a in px if a>128]
+              if not v or sum(v)/len(v)<128: continue
+              guardar(p,w,h,[col((r*3+g*6+b)//10)+(a,) if max(r,g,b)-min(r,g,b)<90 else (r,g,b,a) for r,g,b,a in px])
           for p in glob.glob('source/**/*.cpp',recursive=True):
               s=open(p,'rb').read()
               n=s.replace(b'"r=0 g=0 b=0 a=255',b'"r=235 g=240 b=255 a=255')
