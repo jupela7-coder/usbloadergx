@@ -37,8 +37,7 @@ jobs:
 
       - name: Tema consola moderna
         run: |
-          apt-get update && apt-get install -y python3-pil
-          python3 - <<'EOF'
+          apt-get update || true; apt-get install -y python3-pil
           import glob,re,os
           from PIL import Image
           pre=('background','wbackground','settings_','bg_','dialogue_box','wdialogue','button_dialogue','theme_','addressbar','keyboard_','scroll','credits_','category','tooltip','gameinfo','exit_top','exit_bottom')
